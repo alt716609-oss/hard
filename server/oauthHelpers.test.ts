@@ -7,14 +7,19 @@ import {
   createDiscordSessionToken,
   createOAuthState,
   createPendingClaim,
+  createRobloxChallengeToken,
+  createRobloxSessionToken,
   deleteDiscordSession,
+  deleteRobloxSession,
   getAppUrl,
   getDiscordSession,
   getRedirectUri,
+  getRobloxSession,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
   resolveRequestOrigin,
   sha256Hex,
+  verifyRobloxChallengeToken,
 } from './oauthHelpers.ts';
 
 test('OAuth state succeeds with matching cookie nonce and is single-use', () => {
@@ -263,6 +268,37 @@ test('consumePendingClaim succeeds cleanly right after consumePendingClaimByProo
   // Replaying consumePendingClaim fails cleanly
   assert.equal(consumePendingClaim(claimCode, proof), null);
   deleteDiscordSession(sessionId);
+});
+
+test('Roblox challenge tokens and session tokens verify across serverless instances and respect userId/revocation', () => {
+  const challengeToken = createRobloxChallengeToken({
+    userId: 5221750203,
+    username: 'littlechimp_og',
+    displayName: 'littlechimp_og',
+    avatarUrl: 'https://tr.rbxcdn.com/example.png',
+    code: '99flip-titanic-5049',
+  });
+  assert.ok(challengeToken.startsWith('rchl.'));
+
+  const verified = verifyRobloxChallengeToken(challengeToken, 5221750203);
+  assert.ok(verified);
+  assert.equal(verified.code, '99flip-titanic-5049');
+  assert.equal(verifyRobloxChallengeToken(challengeToken, 999999), null);
+
+  const sessionToken = createRobloxSessionToken({
+    robloxId: 5221750203,
+    robloxUsername: 'littlechimp_og',
+    displayName: 'littlechimp_og',
+    avatarUrl: 'https://tr.rbxcdn.com/example.png',
+    verificationMethod: 'Roblox Bio Verified (open-cloud-v2)',
+  });
+  assert.ok(sessionToken.startsWith('rsess.'));
+  const session = getRobloxSession(sessionToken);
+  assert.ok(session);
+  assert.equal(session.robloxUsername, 'littlechimp_og');
+
+  deleteRobloxSession(sessionToken);
+  assert.equal(getRobloxSession(sessionToken), null);
 });
 
 

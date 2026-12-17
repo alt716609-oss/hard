@@ -348,7 +348,26 @@ export async function addDiscordUserToGuild(
   const botToken = getCleanBotToken();
   const guildId = getGuildIdFromEnv();
 
+  const checkUserAlreadyInGuild = async (): Promise<boolean> => {
+    if (!guildId || !userAccessToken) return false;
+    try {
+      const guildsRes = await fetch('https://discord.com/api/v10/users/@me/guilds', {
+        headers: {
+          Authorization: `Bearer ${userAccessToken}`,
+        },
+      });
+      if (!guildsRes.ok) return false;
+      const guilds = (await guildsRes.json()) as Array<{ id?: string }>;
+      return Array.isArray(guilds) && guilds.some((g) => g?.id === guildId);
+    } catch {
+      return false;
+    }
+  };
+
   if (!botToken || !guildId) {
+    if (await checkUserAlreadyInGuild()) {
+      return { status: 'already_member' };
+    }
     return { status: 'skipped' };
   }
 
@@ -373,12 +392,27 @@ export async function addDiscordUserToGuild(
     if (res.status === 204) {
       return { status: 'already_member' };
     }
+
+    if (await checkUserAlreadyInGuild()) {
+      return { status: 'already_member' };
+    }
+
     const errText = await res.text().catch(() => '');
+    if (res.status === 401) {
+      return {
+        status: 'error',
+        error:
+          'DISCORD_BOT_TOKEN was rejected by Discord (401 Unauthorized). Go to Discord Developer Portal → Bot → Reset Token, update DISCORD_BOT_TOKEN in your host Environment Variables (no quotes or "Bot " prefix), and Redeploy—or use Invite.',
+      };
+    }
     return {
       status: 'error',
       error: `Discord guild join failed (${res.status}): ${errText.slice(0, 140)}`,
     };
   } catch (err) {
+    if (await checkUserAlreadyInGuild()) {
+      return { status: 'already_member' };
+    }
     return {
       status: 'error',
       error: err instanceof Error ? err.message : 'Network error adding member to server.',

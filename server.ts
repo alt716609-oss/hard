@@ -14,6 +14,8 @@ import {
   createDiscordSessionToken,
   createOAuthState,
   createPendingClaim,
+  createRobloxChallengeToken,
+  createRobloxSessionToken,
   deleteDiscordSession,
   deleteRobloxSession,
   getDiscordSession,
@@ -24,6 +26,7 @@ import {
   resolveRequestOrigin,
   saveDiscordSession,
   saveRobloxSession,
+  verifyRobloxChallengeToken,
 } from './server/oauthHelpers.ts';
 import { verifyFirebaseBearerToken } from './server/firebaseJwt.ts';
 import {
@@ -202,13 +205,16 @@ function getDiscordSessionId(req: express.Request): string | undefined {
 }
 
 
+const VALID_ROBLOX_SID_RE =
+  /^(?:[a-f0-9]{32,128}|rsess\.[a-zA-Z0-9_-]{8,128}\.[a-zA-Z0-9_-]{8,2048}\.[a-zA-Z0-9_-]{8,128})$/i;
+
 function getRobloxSessionId(req: express.Request): string | undefined {
   const cookieSid = req.cookies?.[ROBLOX_SESSION_COOKIE_NAME];
-  if (typeof cookieSid === 'string' && /^[a-f0-9]{32,128}$/i.test(cookieSid)) {
+  if (typeof cookieSid === 'string' && VALID_ROBLOX_SID_RE.test(cookieSid)) {
     return cookieSid;
   }
   const headerSid = req.headers['x-roblox-session'];
-  if (typeof headerSid === 'string' && /^[a-f0-9]{32,128}$/i.test(headerSid.trim())) {
+  if (typeof headerSid === 'string' && VALID_ROBLOX_SID_RE.test(headerSid.trim())) {
     return headerSid.trim();
   }
   return undefined;
@@ -498,9 +504,17 @@ app.post('/api/roblox/lookup', async (req, res) => {
         code,
         createdAt: Date.now(),
       });
+      const challengeToken = createRobloxChallengeToken({
+        userId: cachedLookup.user.id,
+        username: cachedLookup.user.name,
+        displayName: cachedLookup.user.displayName,
+        avatarUrl: cachedLookup.user.avatarUrl || '',
+        code,
+      });
       res.json({
         user: cachedLookup.user,
         challengeCode: code,
+        challengeToken,
       });
       return;
     }
@@ -602,10 +616,18 @@ app.post('/api/roblox/lookup', async (req, res) => {
       code,
       createdAt: Date.now(),
     });
+    const challengeToken = createRobloxChallengeToken({
+      userId,
+      username: matched.name,
+      displayName: matched.displayName || matched.name,
+      avatarUrl: avatarUrl || '',
+      code,
+    });
 
     res.json({
       user: userPayload,
       challengeCode: code,
+      challengeToken,
     });
   } catch {
     // Avoid 502/503/504 because reverse proxies intercept them with HTML pages
@@ -620,14 +642,16 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
   try {
     const userId = Number(req.body?.userId);
     const clientCode = typeof req.body?.challengeCode === 'string' ? req.body.challengeCode.trim() : '';
+    const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken.trim() : '';
 
     if (!Number.isInteger(userId) || userId <= 0) {
       res.status(400).json({ verified: false, error: 'Invalid Roblox user ID.' });
       return;
     }
 
+    const tokenData = verifyRobloxChallengeToken(challengeToken, userId);
     const stored = verificationChallenges.get(userId);
-    const expectedCode = stored?.code || clientCode;
+    const expectedCode = tokenData?.code || clientCode || stored?.code || '';
     if (!expectedCode) {
       res.status(400).json({
         verified: false,
@@ -757,9 +781,10 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
       const wantSignIn = Boolean(req.body?.signIn);
 
       if (wantSignIn) {
-        const robloxUsername = stored?.username || `Player_${userId}`;
-        const displayName = stored?.displayName || robloxUsername;
-        const avatarUrl = stored?.avatarUrl || (await getRobloxAvatarUrl(userId)) || '';
+        const robloxUsername = tokenData?.username || stored?.username || `Player_${userId}`;
+        const displayName = tokenData?.displayName || stored?.displayName || robloxUsername;
+        const avatarUrl =
+          tokenData?.avatarUrl || stored?.avatarUrl || (await getRobloxAvatarUrl(userId)) || '';
         const methodLabel = `Roblox Bio Verified (${resolvedMethod})`;
 
         const isRobloxOwner = robloxUsername.toLowerCase() === OWNER_ROBLOX_USERNAME;
@@ -796,7 +821,6 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
           verificationMethod: methodLabel,
         });
 
-        const sessionId = crypto.randomBytes(32).toString('hex');
         const sessionPayload = {
           robloxId: userId,
           robloxUsername,
@@ -804,7 +828,7 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
           avatarUrl,
           verificationMethod: methodLabel,
         };
-        saveRobloxSession(sessionId, sessionPayload);
+        const sessionId = createRobloxSessionToken(sessionPayload);
         res.cookie(ROBLOX_SESSION_COOKIE_NAME, sessionId, {
           ...getBaseCookieOptions(req),
           maxAge: 14 * 24 * 60 * 60 * 1000,
@@ -1073,7 +1097,7 @@ function buildDiscordAuthorizeUrl(req: express.Request, proofHash: string | null
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
-    scope: hasGuildAutoJoin ? 'identify email guilds.join' : 'identify email',
+    scope: hasGuildAutoJoin ? 'identify email guilds guilds.join' : 'identify email guilds',
     state,
     prompt: 'consent',
   });
@@ -1462,12 +1486,24 @@ app.post('/api/discord/retry-join', async (req, res) => {
   const joinResult = await addDiscordUserToGuild(session.discordUser.id, session.accessToken);
   session.guildJoinStatus = joinResult.status;
   session.guildJoinError = joinResult.error;
+  const refreshedToken = createDiscordSessionToken({
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken,
+    discordUser: session.discordUser,
+    guildJoinStatus: joinResult.status,
+    guildJoinError: joinResult.error,
+  });
+  res.cookie(SESSION_COOKIE_NAME, refreshedToken, {
+    ...getBaseCookieOptions(req),
+    maxAge: 14 * 24 * 60 * 60 * 1000,
+  });
   upsertDiscordProfile(session.discordUser.id, {
     guildJoined: joinResult.status === 'joined' || joinResult.status === 'already_member',
   });
   const profile = getDiscordProfile(session.discordUser.id);
   res.json({
     connected: true,
+    sessionToken: refreshedToken,
     discordUser: session.discordUser,
     guildJoinStatus: joinResult.status,
     guildJoinError: joinResult.error || null,

@@ -113,6 +113,7 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [lookedUp, setLookedUp] = useState<LookedUpUser | null>(null);
   const [challengeCode, setChallengeCode] = useState<string>('');
+  const [challengeToken, setChallengeToken] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [copiedCallback, setCopiedCallback] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DiagnosticItem[]>([]);
@@ -172,6 +173,7 @@ export function AuthModal({
   const handleReset = () => {
     setLookedUp(null);
     setChallengeCode('');
+    setChallengeToken('');
     setError(null);
     setDiagnostics([]);
     setBioHiddenNotice(null);
@@ -241,6 +243,7 @@ export function AuthModal({
       }
       setLookedUp(result.data.user);
       setChallengeCode(result.data.challengeCode);
+      setChallengeToken(result.data.challengeToken || '');
     } finally {
       setLoadingLookup(false);
     }
@@ -257,6 +260,7 @@ export function AuthModal({
       const result = await verifyRobloxBioRequest({
         userId: lookedUp.id,
         challengeCode,
+        challengeToken: challengeToken || undefined,
         signIn: isDirectSignIn,
       });
       if (result.ok === false) {

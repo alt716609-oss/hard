@@ -169,6 +169,7 @@ export interface RobloxLookupUser {
 export interface RobloxLookupResponse {
   user: RobloxLookupUser;
   challengeCode: string;
+  challengeToken?: string;
   error?: string;
 }
 
@@ -223,6 +224,7 @@ export async function lookupRobloxAccount(
 export async function verifyRobloxBioRequest(payload: {
   userId: number;
   challengeCode: string;
+  challengeToken?: string;
   signIn: boolean;
 }): Promise<{ ok: true; data: any } | { ok: false; error: string }> {
   const controller = new AbortController();

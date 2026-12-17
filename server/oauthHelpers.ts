@@ -66,6 +66,7 @@ const globalStore = globalThis as typeof globalThis & {
   __ps99OAuthSessions?: Map<string, DiscordOAuthSession>;
   __ps99OAuthRevokedSessions?: Map<string, number>;
   __ps99RobloxSessions?: Map<string, RobloxAuthSession>;
+  __ps99RobloxRevokedSessions?: Map<string, number>;
   __ps99RuntimeSigningSecret?: string;
 };
 
@@ -78,6 +79,7 @@ const proofActivatedClaims = (globalStore.__ps99OAuthProofActivatedClaims ??= ne
 const sessions = (globalStore.__ps99OAuthSessions ??= new Map());
 const revokedSessions = (globalStore.__ps99OAuthRevokedSessions ??= new Map());
 const robloxSessions = (globalStore.__ps99RobloxSessions ??= new Map());
+const revokedRobloxSessions = (globalStore.__ps99RobloxRevokedSessions ??= new Map());
 
 function getStatelessSigningKey(): Buffer {
   const configured =
@@ -605,6 +607,63 @@ export function deleteDiscordSession(sessionId: string | undefined): void {
   revokedSessions.set(sha256Hex(sessionId), Date.now() + SESSION_TTL_MS);
 }
 
+export interface RobloxChallengePayload {
+  userId: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  code: string;
+  exp: number;
+}
+
+export function createRobloxChallengeToken(
+  payload: Omit<RobloxChallengePayload, 'exp'>
+): string {
+  const full: RobloxChallengePayload = {
+    ...payload,
+    exp: Date.now() + 20 * 60 * 1000,
+  };
+  return encryptSignedPayload(full, 'rchl.');
+}
+
+export function verifyRobloxChallengeToken(
+  token: string | undefined,
+  expectedUserId: number
+): RobloxChallengePayload | null {
+  if (!token || !token.startsWith('rchl.')) return null;
+  const decoded = decryptSignedPayload<RobloxChallengePayload>(token, 'rchl.');
+  if (
+    !decoded ||
+    decoded.userId !== expectedUserId ||
+    typeof decoded.code !== 'string' ||
+    !decoded.code ||
+    typeof decoded.exp !== 'number' ||
+    decoded.exp <= Date.now()
+  ) {
+    return null;
+  }
+  return decoded;
+}
+
+export function createRobloxSessionToken(
+  payload: Omit<RobloxAuthSession, 'expiresAt'>
+): string {
+  const sid = crypto.randomBytes(12).toString('hex');
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const fullPayload = {
+    sid,
+    rid: payload.robloxId,
+    run: payload.robloxUsername,
+    dn: payload.displayName,
+    av: payload.avatarUrl,
+    vm: payload.verificationMethod,
+    exp: expiresAt,
+  };
+  const token = encryptSignedPayload(fullPayload, 'rsess.');
+  saveRobloxSession(token, payload);
+  return token;
+}
+
 export function saveRobloxSession(
   sessionId: string,
   payload: Omit<RobloxAuthSession, 'expiresAt'>
@@ -626,17 +685,47 @@ export function saveRobloxSession(
 
 export function getRobloxSession(sessionId: string | undefined): RobloxAuthSession | null {
   if (!sessionId) return null;
-  const entry = robloxSessions.get(sessionId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    robloxSessions.delete(sessionId);
+  const now = Date.now();
+  if (revokedRobloxSessions.has(sha256Hex(sessionId))) {
     return null;
   }
-  return entry;
+  const entry = robloxSessions.get(sessionId);
+  if (entry) {
+    if (entry.expiresAt <= now) {
+      robloxSessions.delete(sessionId);
+      return null;
+    }
+    return entry;
+  }
+
+  // Cross-instance serverless fallback: decrypt signed Roblox session token
+  const decoded = decryptSignedPayload<{
+    rid: number;
+    run: string;
+    dn: string;
+    av: string;
+    vm: string;
+    exp: number;
+  }>(sessionId, 'rsess.');
+  if (!decoded || typeof decoded.exp !== 'number' || decoded.exp <= now || !decoded.rid) {
+    return null;
+  }
+  const hydrated: RobloxAuthSession = {
+    robloxId: decoded.rid,
+    robloxUsername: decoded.run,
+    displayName: decoded.dn,
+    avatarUrl: decoded.av,
+    verificationMethod: decoded.vm,
+    expiresAt: decoded.exp,
+  };
+  robloxSessions.set(sessionId, hydrated);
+  return hydrated;
 }
 
 export function deleteRobloxSession(sessionId: string | undefined): void {
-  if (sessionId) robloxSessions.delete(sessionId);
+  if (!sessionId) return;
+  robloxSessions.delete(sessionId);
+  revokedRobloxSessions.set(sha256Hex(sessionId), Date.now() + SESSION_TTL_MS);
 }
 
 export function renderOAuthCallbackHtml(
