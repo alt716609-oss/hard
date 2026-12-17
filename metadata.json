@@ -1,0 +1,8 @@
+{
+  "name": "99flip",
+  "description": "99flip — Pet Simulator 99 gaming platform with live Big Games RAP counter, Dice Duels, Coinflip, Jackpot Vault, and 2026 Roblox Bio Verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
